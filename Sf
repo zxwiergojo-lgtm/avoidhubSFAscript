@@ -1,0 +1,277 @@
+-- Avoid Hub v1.2.0 (Snipe For Animals)
+local SN = loadstring(game:HttpGet("https://scriptnow.net/ui/v1.luau"))()
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local lp = Players.LocalPlayer
+local Remotes = RS:WaitForChild("Remotes")
+
+local function fire(name, ...)
+	local r = Remotes:FindFirstChild(name)
+	if r then r:FireServer(...) end
+end
+local function hrp()
+	local c = lp.Character
+	return c and c:FindFirstChild("HumanoidRootPart"), c and c:FindFirstChildOfClass("Humanoid")
+end
+local function tp(pos)
+	local r = hrp()
+	if r then lp.Character:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 0))) end
+end
+
+-- animal data
+local info, total = {}, 0
+pcall(function()
+	for _, e in ipairs(require(RS.Shared.Creatures.Data.Index)) do
+		info[e.name] = e
+		total += 1
+	end
+end)
+local function unlocked()
+	local t = {}
+	for _, n in ipairs(string.split(tostring(lp:GetAttribute("UnlockedAnimals") or ""), ",")) do t[n] = true end
+	return t
+end
+
+local rarities, nameFilter, mode, onlyMissing, cooldown = {}, "", "Closest", false, 6
+local skip = {}
+
+local function matches(m, have)
+	local e = info[m.Name]
+	if next(rarities) and not (e and rarities[e.tier]) then return false end
+	if nameFilter ~= "" and not (m.Name .. " " .. (e and e.shown or "")):lower():find(nameFilter, 1, true) then return false end
+	if onlyMissing and have[m.Name] then return false end
+	return true
+end
+local function herd()
+	local f = workspace:FindFirstChild("HerdView")
+	return f and f:GetChildren() or {}
+end
+local function pick()
+	local r = hrp()
+	if not r then return end
+	local have, best, score = unlocked(), nil, nil
+	for _, m in ipairs(herd()) do
+		local id = m:GetAttribute("HerdId")
+		if id and (skip[id] or 0) < os.clock() and matches(m, have) then
+			local d = (m:GetPivot().Position - r.Position).Magnitude
+			if mode == "Furthest" then d = -d end
+			if not score or d < score then best, score = m, d end
+		end
+	end
+	return best
+end
+
+local linePos = Vector3.new(0, 1.06, 20)
+local function enterLine()
+	if not lp:GetAttribute("OnScopeLine") then
+		tp(linePos)
+		task.wait(0.5)
+	end
+end
+
+local Window = SN:CreateWindow({
+	Title = "Avoid Hub",
+	Subtitle = "UI version 1.2.0",
+	Theme = {
+		Background = Color3.fromRGB(8, 8, 8), Sidebar = Color3.fromRGB(0, 0, 0),
+		Element = Color3.fromRGB(18, 18, 18), ElementHover = Color3.fromRGB(28, 28, 28),
+		Well = Color3.fromRGB(4, 4, 4), Text = Color3.fromRGB(240, 240, 240),
+		SubText = Color3.fromRGB(140, 140, 140), Accent = Color3.fromRGB(255, 255, 255),
+		Switch = Color3.fromRGB(90, 90, 90), Glass = 0,
+	},
+})
+local Hunt = Window:CreateTab({ Name = "HUNT", Icon = "crosshair" })
+local Farm = Window:CreateTab({ Name = "FARM & SHOP", Icon = "shopping-cart" })
+local Me = Window:CreateTab({ Name = "PLAYER", Icon = "user" })
+
+local function loop(tab, name, delay, fn, onOff)
+	tab:CreateToggle({ Name = name, Callback = function(on, active)
+		local warned = false
+		while active() do
+			local ok, err = pcall(fn)
+			if not ok and not warned then warned = true warn("[SN] " .. name .. ": " .. tostring(err)) end
+			task.wait(type(delay) == "function" and delay() or delay)
+		end
+		if not on and onOff then onOff() end
+	end })
+end
+
+-- HUNT
+Hunt:CreateDropdown({ Name = "Target mode", Options = { "Closest", "Furthest", "Specific" }, Default = "Closest",
+	Callback = function(v) mode = v end })
+Hunt:CreateDropdown({ Name = "Rarity filter (empty = all)", Multi = true, Default = {},
+	Options = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Ancient", "Divine", "Cosmic", "Eternal", "Ethereal", "Ascended", "Infinite", "Mystery", "Event", "Scaled" },
+	Callback = function(v) rarities = {} for _, n in ipairs(v) do rarities[n] = true end end })
+Hunt:CreateInput({ Name = "Animal name (for Specific)", Placeholder = "e.g. Fox",
+	Callback = function(t) nameFilter = t:lower() end })
+Hunt:CreateSlider({ Name = "Shot cooldown", Min = 1, Max = 10, Step = 0.5, Default = 6, Suffix = " s",
+	Callback = function(n) cooldown = n end })
+Hunt:CreateToggle({ Name = "Auto Index (only missing)", Callback = function(on) onlyMissing = on end })
+loop(Hunt, "Auto Enter Scope Line", 1, enterLine)
+loop(Hunt, "Auto Snipe", function() return cooldown end, function()
+	if mode == "Specific" and nameFilter == "" then return end
+	local t = pick()
+	if not t then return end
+	enterLine()
+	local id = t:GetAttribute("HerdId")
+	if id then
+		skip[id] = os.clock() + 12
+		fire("HerdShoot", id, false)
+	end
+end)
+loop(Hunt, "Auto Max Scope Zoom", 1, function() fire("ScopeUse", 1) end)
+
+local function station()
+	local f = workspace:FindFirstChild("AfkStations")
+	return f and f:FindFirstChild(tostring(lp.UserId))
+end
+loop(Hunt, "Auto Train Scope (AFK station)", 3, function()
+	local s, r = station(), hrp()
+	if s and r and (s:GetPivot().Position - r.Position).Magnitude > 8 then tp(s:GetPivot().Position) end
+end, function() fire("AfkLeave") end)
+
+local tracker = Hunt:CreateLabel("Tracker: off")
+local kills = 0
+local conns = {}
+local killRemote = Remotes:FindFirstChild("HerdKill")
+if killRemote then
+	table.insert(conns, killRemote.OnClientEvent:Connect(function(_, uid) if uid == lp.UserId then kills += 1 end end))
+end
+loop(Hunt, "Live Progress Tracker", 1, function()
+	local have = 0
+	for n in pairs(unlocked()) do if info[n] then have += 1 end end
+	local ls = lp:FindFirstChild("leaderstats")
+	local range = ls and ls:FindFirstChild("Range")
+	tracker:SetText(("Scope pts: %s | Range: %s | Index: %d/%d | Kills: %d"):format(
+		tostring(lp:GetAttribute("ScopePoints") or "?"), range and tostring(range.Value) or "?", have, total, kills))
+end, function() tracker:SetText("Tracker: off") end)
+
+local tags = {}
+local function clearEsp()
+	for m, g in pairs(tags) do g:Destroy() tags[m] = nil end
+end
+loop(Hunt, "Animal ESP", 1, function()
+	local r = hrp()
+	local have, seen = unlocked(), {}
+	for _, m in ipairs(herd()) do
+		if r and m:GetAttribute("HerdId") and matches(m, have) then
+			seen[m] = true
+			local g = tags[m]
+			if not g then
+				g = Instance.new("BillboardGui")
+				g.Size = UDim2.fromOffset(170, 30)
+				g.AlwaysOnTop = true
+				g.Adornee = m
+				local l = Instance.new("TextLabel")
+				l.Size = UDim2.fromScale(1, 1)
+				l.BackgroundTransparency = 1
+				l.TextColor3 = Color3.new(1, 1, 1)
+				l.TextStrokeTransparency = 0
+				l.TextSize = 13
+				l.Parent = g
+				g.Parent = lp.PlayerGui
+				tags[m] = g
+			end
+			local e = info[m.Name]
+			g:FindFirstChildOfClass("TextLabel").Text = ("%s [%s] %dm"):format(e and e.shown or m.Name,
+				e and e.tier or "?", (m:GetPivot().Position - r.Position).Magnitude)
+		end
+	end
+	for m, g in pairs(tags) do
+		if not seen[m] then g:Destroy() tags[m] = nil end
+	end
+end, clearEsp)
+
+-- FARM & SHOP
+loop(Farm, "Auto Equip Best Pets", 10, function() fire("EggAction", "EquipBest") end)
+loop(Farm, "Auto Upgrade Farm", 3, function() fire("FarmUpgrade") end)
+loop(Farm, "Auto Buy & Equip Best Gun", 5, function()
+	local guns = require(RS.Shared.GunShop).Guns
+	local owned = {}
+	for _, n in ipairs(string.split(tostring(lp:GetAttribute("OwnedGuns") or ""), ",")) do owned[tonumber(n) or 0] = true end
+	local money = tonumber(lp:GetAttribute("Money")) or 0
+	local bestOwned, buy = nil, nil
+	for _, g in ipairs(guns) do
+		local id, price = g[1], tonumber(g[4])
+		if price then
+			if owned[id] then
+				if not bestOwned or price > bestOwned[4] then bestOwned = g end
+			elseif price > 0 and price <= money and (not buy or price > buy[4]) then
+				buy = g
+			end
+		end
+	end
+	if buy and (not bestOwned or buy[4] > bestOwned[4]) then
+		local r = hrp()
+		local shop = workspace.Spawn:FindFirstChild("GunShop")
+		if r and shop then
+			local tw = TweenService:Create(r, TweenInfo.new(1), { CFrame = shop:GetPivot() + Vector3.new(0, 4, 0) })
+			tw:Play()
+			tw.Completed:Wait()
+		end
+		fire("GunShopBuy", buy[1])
+		task.wait(1)
+		fire("GunShopEquip", buy[1])
+	end
+end)
+loop(Farm, "Auto Claim Chest & Offline Earnings", 60, function()
+	fire("FreeChestClaim")
+	fire("OfflineEarnings", "claim")
+end)
+loop(Farm, "Auto Claim Index Trails", 30, function()
+	for _, s in ipairs(workspace.Stages:GetChildren()) do
+		local n = s:GetAttribute("StageName")
+		if n then fire("ClaimTrail", n) task.wait(0.3) end
+	end
+end)
+loop(Farm, "Auto Tap 2x", 0.3, function()
+	for _, d in ipairs(lp.PlayerGui:GetDescendants()) do
+		if d.Name == "Button" and d:IsA("TextButton") and d.Parent.Name == "Tap" and d.Active and firesignal then
+			firesignal(d.Activated)
+		end
+	end
+end)
+
+-- PLAYER
+local places = { "Scope Line", "My Training Station", "Spawn", "GunShop", "SellShop", "SkinShop" }
+Me:CreateDropdown({ Name = "Teleport to", Options = places, Default = "Spawn", Callback = function(v)
+	if v == "Scope Line" then tp(linePos)
+	elseif v == "My Training Station" then local s = station() if s then tp(s:GetPivot().Position) end
+	else
+		local m = workspace.Spawn:FindFirstChild(v == "Spawn" and "SpawnLocation" or v)
+		if m then tp(m:GetPivot().Position) end
+	end
+end })
+
+local speed, jump = 24, 50
+Me:CreateSlider({ Name = "WalkSpeed", Min = 16, Max = 150, Default = 24, Callback = function(n) speed = n end })
+Me:CreateSlider({ Name = "JumpPower", Min = 50, Max = 200, Default = 50, Callback = function(n) jump = n end })
+loop(Me, "Apply Speed & Jump", 0.2, function()
+	local _, h = hrp()
+	if h then h.WalkSpeed = speed h.UseJumpPower = true h.JumpPower = jump end
+end, function()
+	local _, h = hrp()
+	if h then h.WalkSpeed = 24 h.JumpPower = 50 end
+end)
+
+local afkConn
+Me:CreateToggle({ Name = "Anti-AFK", Callback = function(on)
+	if afkConn then afkConn:Disconnect() afkConn = nil end
+	if on then
+		afkConn = lp.Idled:Connect(function()
+			local vu = game:GetService("VirtualUser")
+			vu:CaptureController()
+			vu:ClickButton2(Vector2.new())
+		end)
+	end
+end })
+
+for _, tab in ipairs({ Hunt, Farm, Me }) do
+	tab:CreateDivider()
+	tab:CreateImage({ Image = "rbxthumb://type=AvatarHeadShot&id=" .. lp.UserId .. "&w=420&h=420" })
+	tab:CreateLabel(lp.DisplayName .. " (@" .. lp.Name .. ")")
+	tab:CreateLabel("Avoid Hub  |  UI version 1.2.0")
+end
+print("[SN] Avoid Hub loaded, animals in data:", total)
